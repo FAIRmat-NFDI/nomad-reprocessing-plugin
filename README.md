@@ -62,6 +62,11 @@ Selecting several entries from the same mainfile processes that file once. IDs m
 belong to their target upload and resolve to existing mainfiles, and the initiating
 user must have write access.
 
+Summaries and Kibana queries cover all affected parents and children, including newly
+created children. Counts, logs, and the full-summary threshold use this scope.
+Detailed JSON records the expanded `target_entry_ids`; workflow input stays unchanged.
+Entry-selection results include `failed_entries`, counting missing and incomplete
+entries as failures.
 
 The optional `upload_id` field is separate: it is the context upload the run is
 associated with (for the per-upload action history), not a reprocess target. The GUI
@@ -102,6 +107,8 @@ The reprocessing action uses Temporal workflows to:
 Each run writes its summary as `reprocessing_summary_<workflow_id>.json` into a dedicated reprocessing upload owned by the initiating user (named "Reprocessing summaries"), created on first use and reused thereafter. A run can span several uploads, so the summary belongs to this dedicated location rather than to one of the reprocessed uploads; upload files are also permanent, whereas the action-instance storage is pruned over time. The workflow result returns the `summary_upload_id` and `summary_file` so the artifact is easy to locate. For runs that stay below `summary_entry_threshold` total entries the file contains the full per-entry logs; above that threshold the per-entry logs would make the file unmanageable, so the summary keeps only aggregate statistics and a Kibana pointer, and the individual logs are inspected in Kibana instead. This repository ships the pieces to make that log view available.
 
 Alongside the JSON artifact, each run also records a searchable entry in the same upload: a metadata-only archive file `reprocessing_summary_<workflow_id>.archive.json` that is processed into a NOMAD entry. Its standard entry metadata makes the run queryable — `references` holds the reprocessed upload ids (so a run is findable by which uploads it touched, e.g. `references:"<upload_id>"`), `entry_name` labels the run, and `comment` carries compact statistics plus a pointer to the detailed JSON. The entry's creation time records when the run happened. Indexing this entry requires the deployment's upload-processing worker to be running.
+
+Each run waits for processing of its summary entry to finish before returning.
 
 NOMAD forwards its structured logs to Elasticsearch through Logstash. Enable this in the deployment's `nomad.yaml` and restart the workers so they pick up the handler:
 
