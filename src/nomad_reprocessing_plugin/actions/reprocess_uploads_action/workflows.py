@@ -23,10 +23,17 @@ class ReprocessUploadsWorkflow:
             maximum_attempts=3,
         )
 
-        for upload_id in data.target_upload_ids:
+        selections = data.target_entry_ids
+        if selections is None:
+            selections = {upload_id: None for upload_id in data.target_upload_ids or []}
+
+        for upload_id, entry_ids in selections.items():
             await workflow.execute_activity(
                 reprocess_upload,
-                ReprocessSingleUploadInput(upload_id=upload_id),
+                ReprocessSingleUploadInput(
+                    upload_id=upload_id,
+                    entry_ids=entry_ids,
+                ),
                 start_to_close_timeout=timedelta(hours=24),
                 retry_policy=retry_policy,
             )
@@ -36,7 +43,8 @@ class ReprocessUploadsWorkflow:
             BuildReprocessSummaryInput(
                 user_id=data.user_id,
                 workflow_id=workflow.info().workflow_id,
-                upload_ids=data.target_upload_ids,
+                upload_ids=list(selections),
+                target_entry_ids=data.target_entry_ids,
             ),
             start_to_close_timeout=timedelta(hours=24),
             retry_policy=retry_policy,
