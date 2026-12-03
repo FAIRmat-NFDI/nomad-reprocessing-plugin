@@ -13,7 +13,7 @@ class ReprocessUploadsActionEntryPoint(ActionEntryPoint):
     summary_entry_threshold: int = Field(
         default=200,
         description=(
-            'Maximum total number of entries across all reprocessed uploads for '
+            'Maximum total number of affected entries (including parents and children) for '
             'which a full per-entry JSON summary is written. Above this count the '
             'summary keeps only aggregate statistics and a Kibana pointer, and the '
             'individual logs must be inspected in Kibana instead.'
@@ -48,5 +48,5 @@ class ReprocessUploadsActionEntryPoint(ActionEntryPoint):
 
 reprocess_uploads_action_entry_point = ReprocessUploadsActionEntryPoint(
     name='ReprocessUploadsAction',
-    description='Reprocess a list of uploads sequentially.',
+    description='Reprocess uploads or mainfiles selected by entry IDs sequentially.',
 )
