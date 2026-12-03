@@ -69,7 +69,7 @@ class ReprocessUploadsWorkflowInput(BaseModel):
     )
     target_entry_ids: dict[str, list[str] | None] | None = Field(
         default=None,
-        description='Entry IDs grouped by upload ID. None or an empty list reprocesses the whole upload. Alternative to target_upload_ids.',
+        description='Entry IDs grouped by upload ID. Each ID selects its mainfile, including parent and child entries. None or an empty list reprocesses the whole upload. Alternative to target_upload_ids.',
     )
 
     @field_validator('target_upload_ids', mode='before')
@@ -129,7 +129,10 @@ class BuildReprocessSummaryInput(BaseModel):
         ...,
         description='List of upload identifiers that were reprocessed. Can be provided as a Python list or comma-separated string.',
     )
-    target_entry_ids: dict[str, list[str] | None] | None = None
+    target_entry_ids: dict[str, list[str] | None] | None = Field(
+        default=None,
+        description='Affected entry IDs grouped by upload ID, including all entries of selected mainfiles. None selects whole uploads.',
+    )
 
     @field_validator('target_entry_ids')
     @classmethod

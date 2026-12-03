@@ -10,6 +10,7 @@ from nomad.processing.base import ProcessStatus
 from nomad.processing.data import Entry, Upload
 from nomad.utils.structlogging import get_logger
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from nomad_reprocessing_plugin.actions.reprocess_uploads_action.models import (
     BuildReprocessSummaryInput,
@@ -35,10 +36,46 @@ LOG_LEVELS = ('ERROR', 'WARNING', 'INFO', 'DEBUG', 'CRITICAL')
 
 
 @activity.defn
-async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
-    """Reprocess a single upload and poll until it is fully processed."""
+async def reprocess_upload(data: ReprocessSingleUploadInput) -> list[str] | None:
+    """Authorize and reprocess whole uploads or the mainfiles selected by entry IDs.
+
+    Return None for a whole upload. Otherwise return all affected entry IDs from
+    before and after processing, including parents, children, and vanished entries.
+    """
+    from nomad.app.v1.routers.uploads.utils import is_user_upload_writer
+
+    if not data.user_id.strip():
+        raise ApplicationError(
+            'Reprocessing requires an initiating user.', non_retryable=True
+        )
     upload = Upload.get(data.upload_id)
-    upload.process_upload()
+    user = datamodel.User.get(user_id=data.user_id)
+    if user is None or not is_user_upload_writer(upload, user):
+        raise ApplicationError(
+            'No write access to the target upload.', non_retryable=True
+        )
+    mainfiles = None
+    affected_entry_ids: set[str] = set()
+    if data.entry_ids is None:
+        upload.process_upload()
+    else:
+        entry_ids = list(set(data.entry_ids))
+        entries = _get_upload_entries(upload, entry_ids)
+        if len(entries) != len(entry_ids):
+            raise ApplicationError(
+                'Selected entries must belong to the target upload.', non_retryable=True
+            )
+        mainfiles = list({entry.mainfile for entry in entries})
+        if any(not upload.upload_files.raw_isfile(path) for path in mainfiles):
+            raise ApplicationError(
+                'Selected entry mainfiles must exist.',
+                non_retryable=True,
+            )
+        affected_entry_ids = set(entry_ids) | {
+            entry.entry_id
+            for entry in Entry.objects(upload_id=data.upload_id, mainfile__in=mainfiles)
+        }
+        upload.process_upload(path_filter=mainfiles)
     while True:
         await asyncio.sleep(5)
         upload = Upload.get(data.upload_id)
@@ -51,7 +88,21 @@ async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
             upload.failed_entries_count,
         )
         if upload.process_status in ProcessStatus.STATUSES_COMPLETED:
-            return
+            if mainfiles is None:
+                return None
+            affected_entry_ids.update(
+                entry.entry_id
+                for entry in Entry.objects(
+                    upload_id=data.upload_id, mainfile__in=mainfiles
+                )
+            )  # updates with newly created or removed child entries
+            break
+    if data.entry_ids is not None and not affected_entry_ids:
+        raise ApplicationError(
+            'Selected-mainfile processing returned no affected entry IDs.',
+            non_retryable=True,
+        )
+    return list(affected_entry_ids)
 
 
 @activity.defn
