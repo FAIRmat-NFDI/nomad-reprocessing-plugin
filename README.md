@@ -37,6 +37,32 @@ The uploads to reprocess are given in `target_upload_ids`, in either of two form
 
 Both formats are automatically handled by the plugin's input validation.
 
+Both target modes require the initiating user to have NOMAD write access to every
+target upload. The actions API supplies the authenticated user's `user_id`;
+programmatic workflow and activity callers must supply it explicitly.
+
+For selected entries in staging or published uploads, provide `target_entry_ids` instead:
+
+```json
+{
+  "target_entry_ids": {
+    "upload_id_1": ["entry_id_1", "entry_id_2"],
+    "upload_id_2": ["entry_id_3"],
+    "upload_id_3": null,
+    "upload_id_4": []
+  }
+}
+```
+
+Use exactly one target field. Both `null` (`None` in Python) and `[]` reprocess the
+whole upload. Omit an upload's key to skip it; an empty mapping `{}` processes no
+uploads and still writes a summary and searchable summary entry. Each supplied entry
+ID selects its mainfile: NOMAD processes the parent and all child entries together.
+Selecting several entries from the same mainfile processes that file once. IDs must
+belong to their target upload and resolve to existing mainfiles, and the initiating
+user must have write access.
+
+
 The optional `upload_id` field is separate: it is the context upload the run is
 associated with (for the per-upload action history), not a reprocess target. The GUI
 auto-fills it when the action is launched from a project, so it normally does not need
