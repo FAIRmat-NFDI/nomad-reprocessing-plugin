@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def parse_upload_id_list(value: str | list[str]) -> list[str]:
@@ -63,16 +63,37 @@ class ReprocessUploadsWorkflowInput(BaseModel):
     user_id: str = Field(
         ..., description='Unique identifier for the user who initiated the workflow.'
     )
-    target_upload_ids: list[str] = Field(
-        ...,
+    target_upload_ids: list[str] | None = Field(
+        default=None,
         description='List of upload identifiers to reprocess one by one. Can be provided as a Python list or comma-separated string.',
+    )
+    target_entry_ids: dict[str, list[str] | None] | None = Field(
+        default=None,
+        description='Entry IDs grouped by upload ID. None or an empty list reprocesses the whole upload. Alternative to target_upload_ids.',
     )
 
     @field_validator('target_upload_ids', mode='before')
     @classmethod
     def validate_target_upload_ids(cls, v):
         """Parse target_upload_ids from either list or comma-separated string."""
-        return parse_upload_id_list(v)
+        return None if v is None else parse_upload_id_list(v)
+
+    @model_validator(mode='after')
+    def validate_targets(self):
+        """Require one target mode and deduplicate nonblank entry selections."""
+        if (self.target_upload_ids is None) == (self.target_entry_ids is None):
+            raise ValueError('Provide either target_upload_ids or target_entry_ids.')
+        if self.target_entry_ids is not None:
+            for upload_id, entry_ids in self.target_entry_ids.items():
+                if not upload_id.strip() or any(
+                    not entry_id.strip() for entry_id in entry_ids or []
+                ):
+                    raise ValueError('Upload and entry IDs must not be blank.')
+            self.target_entry_ids = {
+                upload_id: list(dict.fromkeys(entry_ids)) if entry_ids else None
+                for upload_id, entry_ids in self.target_entry_ids.items()
+            }
+        return self
 
 
 class ReprocessSingleUploadInput(BaseModel):
