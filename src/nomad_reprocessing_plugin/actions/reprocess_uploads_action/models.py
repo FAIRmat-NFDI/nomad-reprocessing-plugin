@@ -100,6 +100,9 @@ class ReprocessSingleUploadInput(BaseModel):
     """Input model for reprocessing a single upload."""
 
     upload_id: str = Field(..., description='Unique identifier for the upload.')
+    user_id: str = Field(
+        ..., description='Initiating user whose upload write access is checked.'
+    )
     entry_ids: list[str] | None = None
 
     @field_validator('entry_ids')

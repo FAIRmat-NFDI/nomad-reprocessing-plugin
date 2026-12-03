@@ -32,6 +32,7 @@ class ReprocessUploadsWorkflow:
                 reprocess_upload,
                 ReprocessSingleUploadInput(
                     upload_id=upload_id,
+                    user_id=data.user_id,
                     entry_ids=entry_ids,
                 ),
                 start_to_close_timeout=timedelta(hours=24),
