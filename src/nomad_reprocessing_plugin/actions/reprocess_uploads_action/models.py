@@ -100,6 +100,13 @@ class ReprocessSingleUploadInput(BaseModel):
     """Input model for reprocessing a single upload."""
 
     upload_id: str = Field(..., description='Unique identifier for the upload.')
+    entry_ids: list[str] | None = None
+
+    @field_validator('entry_ids')
+    @classmethod
+    def normalize_entry_ids(cls, entry_ids):
+        """Treat empty entry lists as whole-upload requests."""
+        return entry_ids or None
 
 
 class BuildReprocessSummaryInput(BaseModel):
@@ -119,6 +126,17 @@ class BuildReprocessSummaryInput(BaseModel):
         ...,
         description='List of upload identifiers that were reprocessed. Can be provided as a Python list or comma-separated string.',
     )
+    target_entry_ids: dict[str, list[str] | None] | None = None
+
+    @field_validator('target_entry_ids')
+    @classmethod
+    def normalize_target_entry_ids(cls, selections):
+        """Summarize the whole upload for either None or an empty entry list."""
+        if selections is None:
+            return None
+        return {
+            upload_id: entry_ids or None for upload_id, entry_ids in selections.items()
+        }
 
     @field_validator('upload_ids', mode='before')
     @classmethod
