@@ -10,6 +10,7 @@ from nomad.processing.base import ProcessStatus
 from nomad.processing.data import Entry, Upload
 from nomad.utils.structlogging import get_logger
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from nomad_reprocessing_plugin.actions.reprocess_uploads_action.models import (
     BuildReprocessSummaryInput,
@@ -35,10 +36,46 @@ LOG_LEVELS = ('ERROR', 'WARNING', 'INFO', 'DEBUG', 'CRITICAL')
 
 
 @activity.defn
-async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
-    """Reprocess a single upload and poll until it is fully processed."""
+async def reprocess_upload(data: ReprocessSingleUploadInput) -> list[str] | None:
+    """Authorize and reprocess whole uploads or the mainfiles selected by entry IDs.
+
+    Return None for a whole upload. Otherwise return all affected entry IDs from
+    before and after processing, including parents, children, and vanished entries.
+    """
+    from nomad.app.v1.routers.uploads.utils import is_user_upload_writer
+
+    if not data.user_id.strip():
+        raise ApplicationError(
+            'Reprocessing requires an initiating user.', non_retryable=True
+        )
     upload = Upload.get(data.upload_id)
-    upload.process_upload()
+    user = datamodel.User.get(user_id=data.user_id)
+    if user is None or not is_user_upload_writer(upload, user):
+        raise ApplicationError(
+            'No write access to the target upload.', non_retryable=True
+        )
+    mainfiles = None
+    affected_entry_ids: set[str] = set()
+    if data.entry_ids is None:
+        upload.process_upload()
+    else:
+        entry_ids = list(set(data.entry_ids))
+        entries = _get_upload_entries(upload, entry_ids)
+        if len(entries) != len(entry_ids):
+            raise ApplicationError(
+                'Selected entries must belong to the target upload.', non_retryable=True
+            )
+        mainfiles = list({entry.mainfile for entry in entries})
+        if any(not upload.upload_files.raw_isfile(path) for path in mainfiles):
+            raise ApplicationError(
+                'Selected entry mainfiles must exist.',
+                non_retryable=True,
+            )
+        affected_entry_ids = set(entry_ids) | {
+            entry.entry_id
+            for entry in Entry.objects(upload_id=data.upload_id, mainfile__in=mainfiles)
+        }
+        upload.process_upload(path_filter=mainfiles)
     while True:
         await asyncio.sleep(5)
         upload = Upload.get(data.upload_id)
@@ -51,7 +88,21 @@ async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
             upload.failed_entries_count,
         )
         if upload.process_status in ProcessStatus.STATUSES_COMPLETED:
-            return
+            if mainfiles is None:
+                return None
+            affected_entry_ids.update(
+                entry.entry_id
+                for entry in Entry.objects(
+                    upload_id=data.upload_id, mainfile__in=mainfiles
+                )
+            )  # updates with newly created or removed child entries
+            break
+    if data.entry_ids is not None and not affected_entry_ids:
+        raise ApplicationError(
+            'Selected-mainfile processing returned no affected entry IDs.',
+            non_retryable=True,
+        )
+    return list(affected_entry_ids)
 
 
 @activity.defn
@@ -67,7 +118,13 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     threshold, kibana_base_url = _get_summary_config()
 
     uploads = [Upload.get(upload_id) for upload_id in data.upload_ids]
-    total_entries = sum(upload.total_entries_count for upload in uploads)
+    selections = data.target_entry_ids
+    total_entries = sum(
+        upload.total_entries_count
+        if selections is None or selections[upload.upload_id] is None
+        else len(set(selections[upload.upload_id]))
+        for upload in uploads
+    )
     defer_to_kibana = total_entries > threshold
 
     detailed_summary: dict = {
@@ -76,12 +133,26 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         'uploads': {},
     }
     compact_results: list[dict] = []
+    total_failures = 0
+    if selections is not None:
+        detailed_summary['target_entry_ids'] = selections
 
     for upload in uploads:
-        successful_entries = (
-            upload.processed_entries_count - upload.failed_entries_count
-        )
-        failed_entries = upload.failed_entries_count
+        entry_ids = selections[upload.upload_id] if selections is not None else None
+        if entry_ids is not None:
+            entry_ids = list(set(entry_ids))
+        if entry_ids is None:
+            successful_entries = (
+                upload.processed_entries_count - upload.failed_entries_count
+            )
+            failed_entries = upload.failed_entries_count
+        else:
+            successful_entries = sum(
+                entry.process_status == ProcessStatus.SUCCESS
+                for entry in _get_upload_entries(upload, entry_ids)
+            )
+            failed_entries = len(entry_ids) - successful_entries
+        total_failures += failed_entries
         compact_results.append(
             {
                 'upload_id': upload.upload_id,
@@ -98,11 +169,12 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
                     failed_entries,
                     data.workflow_id,
                     kibana_base_url,
+                    entry_ids=entry_ids,
                 )
             )
         else:
             detailed_summary['uploads'][upload.upload_id] = _build_full_upload_summary(
-                upload, successful_entries, failed_entries
+                upload, successful_entries, failed_entries, entry_ids
             )
 
     summary_upload = _get_or_create_summary_upload(data.user_id)
@@ -116,7 +188,6 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     # standard EntryMetadata makes the run queryable by which uploads it touched.
     # `references` holds the reprocessed upload ids; `comment` carries compact stats
     # and points back to the detailed artifact.
-    total_failures = sum(upload.failed_entries_count for upload in uploads)
     entry_filename = f'reprocessing_summary_{data.workflow_id}.archive.json'
     entry_archive = {
         'metadata': {
@@ -134,6 +205,10 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     ) as entry_file:
         json.dump(entry_archive, entry_file, indent=2)
     summary_upload.process_upload(path_filter=entry_filename)
+    # Finish summary processing before returning; sequential runs can share this upload.
+    while summary_upload.process_status not in ProcessStatus.STATUSES_COMPLETED:
+        await asyncio.sleep(5)
+        summary_upload = Upload.get(summary_upload.upload_id)
 
     logger.info(
         'reprocessing summary written: upload_id: %s, file: %s, entry: %s',
@@ -141,12 +216,23 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         summary_filename,
         entry_filename,
     )
-    return {
+    result = {
         'summary_upload_id': summary_upload.upload_id,
         'summary_file': summary_filename,
         'summary_entry_mainfile': entry_filename,
         'uploads': compact_results,
     }
+    if selections is not None:
+        result['failed_entries'] = total_failures
+    return result
+
+
+def _get_upload_entries(upload: Upload, entry_ids: list[str] | None) -> list[Entry]:
+    """Read only the selected entries, or all entries when entry_ids is None, from
+    the given upload."""
+    if entry_ids is None:
+        return list(upload.entries_sublist(0, upload.total_entries_count))
+    return list(Entry.objects(upload_id=upload.upload_id, entry_id__in=entry_ids))
 
 
 def _get_or_create_summary_upload(user_id: str) -> Upload:
@@ -244,14 +330,14 @@ def _build_entry_summary(upload: Upload, entry: Entry) -> dict:
 
 
 def _upload_stats(
-    upload: Upload,
+    total_entries: int,
     successful_entries: int,
     failed_entries: int,
     log_totals: dict[str, int],
 ) -> dict:
     """Assemble upload-level statistics from entry counts and aggregated log levels."""
     return {
-        'total_entries': upload.total_entries_count,
+        'total_entries': total_entries,
         'successful': successful_entries,
         'failed': failed_entries,
         'total_errors': log_totals['ERROR'],
@@ -263,30 +349,56 @@ def _upload_stats(
 
 
 def _build_full_upload_summary(
-    upload: Upload, successful_entries: int, failed_entries: int
+    upload: Upload,
+    successful_entries: int,
+    failed_entries: int,
+    entry_ids: list[str] | None = None,
 ) -> dict:
     """Full per-entry summary for uploads below the entry threshold."""
     entries = [
         _build_entry_summary(upload, entry)
-        for entry in upload.entries_sublist(0, upload.total_entries_count)
+        for entry in _get_upload_entries(upload, entry_ids)
     ]
+    if entry_ids is not None:
+        found_ids = {entry['entry_id'] for entry in entries}
+        entries.extend(
+            {
+                'entry_id': entry_id,
+                'mainfile': '',
+                'parser': '',
+                'status': 'MISSING',
+                'log_stats': dict.fromkeys(LOG_LEVELS, 0),
+                'processing_errors': ['Entry disappeared during reprocessing.'],
+                'logs': [],
+                'high_priority_logs': [],
+            }
+            for entry_id in entry_ids
+            if entry_id not in found_ids
+        )
     log_totals = {
         level: sum(entry['log_stats'][level] for entry in entries)
         for level in LOG_LEVELS
     }
     return {
         'status': upload.process_status,
-        'stats': _upload_stats(upload, successful_entries, failed_entries, log_totals),
+        'stats': _upload_stats(
+            len(entry_ids) if entry_ids is not None else upload.total_entries_count,
+            successful_entries,
+            failed_entries,
+            log_totals,
+        ),
         'entries': entries,
     }
 
 
-def _build_kibana_upload_summary(
+def _build_kibana_upload_summary(  # noqa: PLR0913
     upload: Upload,
     successful_entries: int,
     failed_entries: int,
     workflow_id: str,
     kibana_base_url: str,
+    *,
+    entry_ids: list[str] | None = None,
 ) -> dict:
     """Aggregate-only summary for large uploads, deferring log inspection to Kibana.
 
@@ -295,22 +407,35 @@ def _build_kibana_upload_summary(
     at scale, so they are left for Kibana.
     """
     log_totals = {level: 0 for level in LOG_LEVELS}
-    for entry in upload.entries_sublist(0, upload.total_entries_count):
+    for entry in _get_upload_entries(upload, entry_ids):
         logs, _ = _read_entry_logs(upload, entry)
         for level, count in _count_logs_by_level(logs).items():
             log_totals[level] += count
     return {
         'status': upload.process_status,
-        'stats': _upload_stats(upload, successful_entries, failed_entries, log_totals),
-        'kibana': _build_kibana_pointer(upload.upload_id, workflow_id, kibana_base_url),
+        'stats': _upload_stats(
+            len(entry_ids) if entry_ids is not None else upload.total_entries_count,
+            successful_entries,
+            failed_entries,
+            log_totals,
+        ),
+        'kibana': _build_kibana_pointer(
+            upload.upload_id, workflow_id, kibana_base_url, entry_ids
+        ),
     }
 
 
 def _build_kibana_pointer(
-    upload_id: str, workflow_id: str, kibana_base_url: str
+    upload_id: str,
+    workflow_id: str,
+    kibana_base_url: str,
+    entry_ids: list[str] | None = None,
 ) -> dict:
     """Build a Kibana Discover pointer (index, KQL query, optional deep link)."""
     query = f'nomad.upload_id:"{upload_id}"'
+    if entry_ids is not None:
+        entry_filter = ' OR '.join(json.dumps(entry_id) for entry_id in entry_ids)
+        query += f' and nomad.entry_id:({entry_filter})'
     pointer = {
         'index': KIBANA_LOG_INDEX,
         'query': query,
