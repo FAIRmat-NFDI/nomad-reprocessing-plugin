@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from nomad_reprocessing_plugin.actions.reprocess_uploads_action.models import (
     BuildReprocessSummaryInput,
@@ -154,14 +155,39 @@ class TestReprocessUploadsWorkflowInput:
         assert input_data.upload_id == expected_upload_id
 
     def test_schema_upload_id_optional_and_visible(self):
-        """upload_id is optional (not required) and not hidden; targets required."""
+        """Context is optional and both alternative target inputs are exposed."""
         schema = ReprocessUploadsWorkflowInput.model_json_schema()
         props = schema['properties']
         assert 'upload_id' in props
         assert 'hidden' not in props['upload_id']
         required = schema.get('required', [])
         assert 'upload_id' not in required
-        assert 'target_upload_ids' in required
+        assert 'target_upload_ids' not in required
+        assert 'target_entry_ids' in props
+
+    def test_selected_entry_ids_are_deduplicated(self):
+        data = ReprocessUploadsWorkflowInput(
+            user_id='user',
+            target_entry_ids={'upload': ['a', 'b', 'a'], 'empty': [], 'whole': None},
+        )
+        assert data.target_entry_ids == {
+            'upload': ['a', 'b'],
+            'empty': None,
+            'whole': None,
+        }
+
+    @pytest.mark.parametrize(
+        'targets',
+        [
+            {},
+            {'target_upload_ids': [], 'target_entry_ids': {}},
+            {'target_entry_ids': {'  ': None}},
+            {'target_entry_ids': {'upload': ['  ']}},
+        ],
+    )
+    def test_invalid_or_conflicting_targets(self, targets):
+        with pytest.raises(ValidationError):
+            ReprocessUploadsWorkflowInput(user_id='user', **targets)
 
 
 class TestBuildReprocessSummaryInput:
