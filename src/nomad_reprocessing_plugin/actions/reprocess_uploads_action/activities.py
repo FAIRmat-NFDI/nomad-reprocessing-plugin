@@ -73,6 +73,7 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     detailed_summary: dict = {
         'mode': 'kibana' if defer_to_kibana else 'full',
         'total_entries': total_entries,
+        'problem_uploads': [],
         'uploads': {},
     }
     compact_results: list[dict] = []
@@ -82,6 +83,11 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
             upload.processed_entries_count - upload.failed_entries_count
         )
         failed_entries = upload.failed_entries_count
+        if (
+            upload.process_status != ProcessStatus.SUCCESS
+            or upload.processed_entries_count < upload.total_entries_count
+        ):
+            detailed_summary['problem_uploads'].append(upload.upload_id)
         compact_results.append(
             {
                 'upload_id': upload.upload_id,
@@ -124,7 +130,9 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
             'references': list(data.upload_ids),
             'comment': (
                 f'{len(uploads)} upload(s), {total_entries} entries, '
-                f'{total_failures} failures; mode={detailed_summary["mode"]}; '
+                f'{total_failures} failures, '
+                f'{len(detailed_summary["problem_uploads"])} problem upload(s); '
+                f'mode={detailed_summary["mode"]}; '
                 f'details: {summary_filename}'
             ),
         }
@@ -145,6 +153,7 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         'summary_upload_id': summary_upload.upload_id,
         'summary_file': summary_filename,
         'summary_entry_mainfile': entry_filename,
+        'problem_uploads': detailed_summary['problem_uploads'],
         'uploads': compact_results,
     }
 
@@ -254,6 +263,7 @@ def _upload_stats(
         'total_entries': upload.total_entries_count,
         'successful': successful_entries,
         'failed': failed_entries,
+        'unprocessed': upload.total_entries_count - successful_entries - failed_entries,
         'total_errors': log_totals['ERROR'],
         'total_warnings': log_totals['WARNING'],
         'total_info': log_totals['INFO'],

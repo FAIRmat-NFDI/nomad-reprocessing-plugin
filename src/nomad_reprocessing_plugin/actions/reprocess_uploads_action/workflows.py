@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from nomad_reprocessing_plugin.actions.reprocess_uploads_action.activities import (
@@ -41,4 +42,13 @@ class ReprocessUploadsWorkflow:
             start_to_close_timeout=timedelta(hours=24),
             retry_policy=retry_policy,
         )
+        # The summary is written by now; fail the run so that the action history
+        # does not show uploads that failed or were left unprocessed as a success.
+        if summary['problem_uploads']:
+            raise ApplicationError(
+                'Reprocessing failed or left entries unprocessed for upload(s): '
+                + ', '.join(summary['problem_uploads'])
+                + f'. See {summary["summary_file"]}.',
+                non_retryable=True,
+            )
         return summary

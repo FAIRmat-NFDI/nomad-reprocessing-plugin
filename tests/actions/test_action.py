@@ -2,6 +2,8 @@ import io
 import json
 
 import pytest
+from temporalio.client import WorkflowFailureError
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -84,11 +86,14 @@ class FakeUpload:
         n_entries: int = 1,
         process_status: str = 'SUCCESS',
         failed_entries_count: int = 0,
+        processed_entries_count: int | None = None,
     ):
         self.upload_id = upload_id
         self.process_status = process_status
         self.total_entries_count = n_entries
-        self.processed_entries_count = n_entries
+        self.processed_entries_count = (
+            n_entries if processed_entries_count is None else processed_entries_count
+        )
         self.failed_entries_count = failed_entries_count
         self.written_files: dict[str, str] = {}
         self.staging_upload_files = _StagingFiles(self.written_files)
@@ -190,6 +195,7 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
         'summary_upload_id': 'reprocessing-upload',
         'summary_file': 'reprocessing_summary_wf-123.json',
         'summary_entry_mainfile': 'reprocessing_summary_wf-123.archive.json',
+        'problem_uploads': [],
         'uploads': [
             {
                 'upload_id': 'u1',
@@ -220,6 +226,7 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
                 'total_entries': 1,
                 'successful': 1,
                 'failed': 0,
+                'unprocessed': 0,
                 'total_errors': 0,
                 'total_warnings': 1,
                 'total_info': 1,
@@ -288,6 +295,7 @@ async def test_build_reprocess_summary_kibana_mode(monkeypatch):
         'total_entries': n_entries,
         'successful': n_entries,
         'failed': 0,
+        'unprocessed': 0,
         'total_errors': 0,
         'total_warnings': n_entries,
         'total_info': n_entries,
@@ -435,6 +443,7 @@ async def test_reprocess_uploads_workflow(monkeypatch):
                 'summary_entry_mainfile': (
                     'reprocessing_summary_test-workflow.archive.json'
                 ),
+                'problem_uploads': [],
                 'uploads': [
                     {
                         'upload_id': 'u1',
@@ -448,3 +457,158 @@ async def test_reprocess_uploads_workflow(monkeypatch):
                     },
                 ],
             }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'uploads, expected_unprocessed, expected_problem_uploads',
+    [
+        pytest.param(
+            [FakeUpload('u1', n_entries=3)],
+            {'u1': 0},
+            [],
+            id='clean',
+        ),
+        pytest.param(
+            [FakeUpload('u1', n_entries=3, failed_entries_count=1)],
+            {'u1': 0},
+            [],
+            id='entry-failures-only',
+        ),
+        pytest.param(
+            [FakeUpload('u1', n_entries=3, process_status='FAILURE')],
+            {'u1': 0},
+            ['u1'],
+            id='upload-failed',
+        ),
+        pytest.param(
+            [FakeUpload('u1', n_entries=3, processed_entries_count=1)],
+            {'u1': 2},
+            ['u1'],
+            id='entries-skipped',
+        ),
+        pytest.param(
+            [
+                FakeUpload(
+                    'u1',
+                    n_entries=98,
+                    process_status='FAILURE',
+                    processed_entries_count=1,
+                )
+            ],
+            {'u1': 97},
+            ['u1'],
+            id='failed-and-skipped',
+        ),
+        pytest.param(
+            [FakeUpload('u1', n_entries=0)],
+            {'u1': 0},
+            [],
+            id='empty-upload',
+        ),
+        pytest.param(
+            [
+                FakeUpload('u1', n_entries=2),
+                FakeUpload('u2', n_entries=2, process_status='FAILURE'),
+            ],
+            {'u1': 0, 'u2': 0},
+            ['u2'],
+            id='two-uploads-one-failed',
+        ),
+    ],
+)
+async def test_build_reprocess_summary_problem_uploads(
+    monkeypatch, uploads, expected_unprocessed, expected_problem_uploads
+):
+    """Uploads that failed or have unprocessed entries are listed in the summary."""
+    monkeypatch.setattr(
+        f'{ACTIVITIES_MODULE}.Upload',
+        _fake_upload_api({upload.upload_id: upload for upload in uploads}),
+    )
+    summary_upload = FakeUpload('reprocessing-upload', n_entries=0)
+    _patch_summary_upload(monkeypatch, summary_upload)
+    _patch_summary_config(monkeypatch, threshold=200)
+
+    result = await build_reprocess_summary(
+        BuildReprocessSummaryInput(
+            user_id='user-1',
+            workflow_id='wf',
+            upload_ids=[upload.upload_id for upload in uploads],
+        )
+    )
+
+    payload = json.loads(summary_upload.written_files['reprocessing_summary_wf.json'])
+    assert result['problem_uploads'] == expected_problem_uploads
+    assert payload['problem_uploads'] == expected_problem_uploads
+    assert {
+        upload_id: upload['stats']['unprocessed']
+        for upload_id, upload in payload['uploads'].items()
+    } == expected_unprocessed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'uploads, expected_problem_uploads',
+    [
+        pytest.param(
+            {'u1': {'process_status': 'FAILURE'}},
+            ['u1'],
+            id='upload-failed',
+        ),
+        pytest.param(
+            {'u1': {'processed_entries_count': 1}},
+            ['u1'],
+            id='entries-skipped',
+        ),
+        pytest.param(
+            {'u1': {}, 'u2': {'process_status': 'FAILURE'}},
+            ['u2'],
+            id='two-uploads-one-failed',
+        ),
+    ],
+)
+async def test_reprocess_uploads_workflow_fails_on_problem_uploads(
+    monkeypatch, uploads, expected_problem_uploads
+):
+    """The workflow fails after the summary of all uploads has been written."""
+    fake_uploads = {
+        upload_id: FakeUpload(upload_id, n_entries=2, **kwargs)
+        for upload_id, kwargs in uploads.items()
+    }
+
+    async def fake_sleep(_seconds: int):
+        return None
+
+    monkeypatch.setattr(f'{ACTIVITIES_MODULE}.Upload', _fake_upload_api(fake_uploads))
+    monkeypatch.setattr(f'{ACTIVITIES_MODULE}.asyncio.sleep', fake_sleep)
+    summary_upload = FakeUpload('reprocessing-upload', n_entries=0)
+    _patch_summary_upload(monkeypatch, summary_upload)
+    _patch_summary_config(monkeypatch, threshold=200)
+
+    task_queue = 'test-reprocess-uploads-workflow-failure'
+    async with await WorkflowEnvironment.start_local() as env:
+        async with Worker(
+            env.client,
+            task_queue=task_queue,
+            workflows=[ReprocessUploadsWorkflow],
+            activities=[reprocess_upload, build_reprocess_summary],
+        ):
+            with pytest.raises(WorkflowFailureError) as error:
+                await env.client.execute_workflow(
+                    ReprocessUploadsWorkflow.run,
+                    ReprocessUploadsWorkflowInput(
+                        user_id='user-id',
+                        target_upload_ids=list(uploads),
+                    ),
+                    id='test-workflow',
+                    task_queue=task_queue,
+                )
+
+    assert isinstance(error.value.cause, ApplicationError)
+    for upload_id in expected_problem_uploads:
+        assert upload_id in error.value.cause.message
+    payload = json.loads(
+        summary_upload.written_files['reprocessing_summary_test-workflow.json']
+    )
+    assert payload['problem_uploads'] == expected_problem_uploads
+    assert list(payload['uploads']) == list(uploads)
