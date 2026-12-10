@@ -134,7 +134,9 @@ def _fake_upload_api(uploads: dict[str, FakeUpload]):
     return FakeUploadAPI
 
 
-def _patch_summary_config(monkeypatch, threshold: int, kibana_base_url: str = ''):
+def _patch_summary_config(
+    monkeypatch, threshold: int | None, kibana_base_url: str = ''
+):
     monkeypatch.setattr(
         f'{ACTIVITIES_MODULE}._get_summary_config',
         lambda: (threshold, kibana_base_url),
@@ -178,7 +180,7 @@ async def test_reprocess_upload_activity_polls_until_processed(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_build_reprocess_summary_full_mode(monkeypatch):
-    """Below the threshold the summary holds full per-entry metadata and logs."""
+    """Below the threshold the summary holds one block per entry, without its logs."""
     uploads: dict[str, FakeUpload] = {}
     monkeypatch.setattr(f'{ACTIVITIES_MODULE}.Upload', _fake_upload_api(uploads))
     summary_upload = FakeUpload('reprocessing-upload', n_entries=0)
@@ -256,10 +258,6 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
                         }
                     ],
                     'processing_errors': [],
-                    'logs': [
-                        {'level': 'INFO', 'event': 'start', 'timestamp': 't0'},
-                        {'level': 'WARNING', 'event': 'watch out', 'timestamp': 't1'},
-                    ],
                 }
             ],
         }
@@ -315,6 +313,7 @@ async def test_build_reprocess_summary_kibana_mode(monkeypatch):
         pytest.param(4, 'full', id='at-threshold-full'),
         pytest.param(3, 'kibana', id='above-threshold-kibana'),
         pytest.param(0, 'kibana', id='zero-threshold-kibana'),
+        pytest.param(None, 'full', id='no-threshold-full'),
     ],
 )
 @pytest.mark.asyncio
@@ -383,7 +382,8 @@ async def test_build_reprocess_summary_missing_archive(monkeypatch):
 
     payload = json.loads(summary_upload.written_files['reprocessing_summary_wf.json'])
     entry = payload['uploads']['u1']['entries'][0]
-    assert entry['logs'] == []
+    assert 'logs' not in entry
+    assert entry['high_priority_logs'] == []
     assert entry['log_stats'] == {
         'ERROR': 0,
         'WARNING': 0,
@@ -612,3 +612,47 @@ async def test_reprocess_uploads_workflow_fails_on_problem_uploads(
     )
     assert payload['problem_uploads'] == expected_problem_uploads
     assert list(payload['uploads']) == list(uploads)
+
+
+@pytest.mark.asyncio
+async def test_build_reprocess_summary_lists_no_debug_logs(monkeypatch):
+    """Critical, error and warning messages are listed by severity with their position
+    in the entry's logs; debug and info messages are only counted."""
+    upload = FakeUpload('u1', n_entries=1)
+    upload.upload_files = _UploadFiles(
+        {
+            'u1-e1': [
+                {'level': 'DEBUG', 'event': 'detail', 'timestamp': 't0'},
+                {'level': 'WARNING', 'event': 'watch out', 'timestamp': 't1'},
+                {'level': 'INFO', 'event': 'step', 'timestamp': 't2'},
+                {'level': 'ERROR', 'event': 'broken', 'timestamp': 't3'},
+                {'level': 'CRITICAL', 'event': 'fatal', 'timestamp': 't4'},
+            ]
+        }
+    )
+    monkeypatch.setattr(f'{ACTIVITIES_MODULE}.Upload', _fake_upload_api({'u1': upload}))
+    summary_upload = FakeUpload('reprocessing-upload', n_entries=0)
+    _patch_summary_upload(monkeypatch, summary_upload)
+    _patch_summary_config(monkeypatch, threshold=200)
+
+    await build_reprocess_summary(
+        BuildReprocessSummaryInput(
+            user_id='user-1', workflow_id='wf', upload_ids=['u1']
+        )
+    )
+
+    payload = json.loads(summary_upload.written_files['reprocessing_summary_wf.json'])
+    entry = payload['uploads']['u1']['entries'][0]
+    assert 'logs' not in entry
+    assert entry['log_stats'] == {
+        'ERROR': 1,
+        'WARNING': 1,
+        'INFO': 1,
+        'DEBUG': 1,
+        'CRITICAL': 1,
+    }
+    assert [(log['level'], log['index']) for log in entry['high_priority_logs']] == [
+        ('CRITICAL', 4),
+        ('ERROR', 3),
+        ('WARNING', 1),
+    ]
