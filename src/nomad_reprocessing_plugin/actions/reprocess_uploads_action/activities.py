@@ -27,6 +27,11 @@ ACTION_ENTRY_POINT_ID = (
 # Elasticsearch/Kibana index pattern that NOMAD's Logstash log shipping writes to.
 KIBANA_LOG_INDEX = 'nomad-logs-*'
 
+# Section definition of the summary entry, see schema_packages/summary.py.
+SUMMARY_SECTION_DEF = (
+    'nomad_reprocessing_plugin.schema_packages.summary.ReprocessingSummary'
+)
+
 # Name of the dedicated upload that collects reprocessing summaries. One such upload
 # per initiating user holds every run's summary artifact.
 SUMMARY_UPLOAD_NAME = 'Reprocessing summaries'
@@ -119,10 +124,11 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     ) as summary_file:
         json.dump(detailed_summary, summary_file, indent=2)
 
-    # Also record the run as a searchable entry: a metadata-only archive file whose
-    # standard EntryMetadata makes the run queryable by which uploads it touched.
-    # `references` holds the reprocessed upload ids; `comment` carries compact stats
-    # and points back to the detailed artifact.
+    # Also record the run as a searchable entry: an archive file whose standard
+    # EntryMetadata makes the run queryable by which uploads it touched and whose
+    # `data` shows the results on the entry page. `references` holds the reprocessed
+    # upload ids; `comment` carries compact stats and points back to the detailed
+    # artifact.
     total_failures = sum(upload.failed_entries_count for upload in uploads)
     entry_filename = f'reprocessing_summary_{data.workflow_id}.archive.json'
     entry_archive = {
@@ -136,7 +142,10 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
                 f'mode={detailed_summary["mode"]}; '
                 f'details: {summary_filename}'
             ),
-        }
+        },
+        'data': _build_summary_entry_data(
+            detailed_summary, data.workflow_id, summary_filename
+        ),
     }
     with summary_upload.staging_upload_files.raw_file(
         entry_filename, 'wt'
@@ -156,6 +165,62 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         'summary_entry_mainfile': entry_filename,
         'problem_uploads': detailed_summary['problem_uploads'],
         'uploads': compact_results,
+    }
+
+
+def _build_summary_entry_data(
+    detailed_summary: dict, workflow_id: str, summary_filename: str
+) -> dict:
+    """Build the `data` section of the summary entry from the detailed summary.
+
+    The section follows `ReprocessingSummary`. It repeats the statistics of the
+    report but none of the log messages; entries are only listed if the report
+    lists them.
+    """
+    uploads = []
+    for upload_id, upload in detailed_summary['uploads'].items():
+        stats = upload['stats']
+        upload_data = {
+            'upload_id': upload_id,
+            'status': upload['status'],
+            'total_entries': stats['total_entries'],
+            'successful': stats['successful'],
+            'failed': stats['failed'],
+            'unprocessed': stats['unprocessed'],
+            'n_critical': stats['total_critical'],
+            'n_errors': stats['total_errors'],
+            'n_warnings': stats['total_warnings'],
+            'n_info': stats['total_info'],
+            'n_debug': stats['total_debug'],
+        }
+        kibana = upload.get('kibana', {})
+        if 'query' in kibana:
+            upload_data['kibana_query'] = kibana['query']
+        if 'url' in kibana:
+            upload_data['kibana_url'] = kibana['url']
+        if 'entries' in upload:
+            upload_data['entries'] = [
+                {
+                    'entry_id': entry['entry_id'],
+                    'mainfile': entry['mainfile'],
+                    'parser': entry['parser'],
+                    'status': entry['status'],
+                    'n_critical': entry['log_stats']['CRITICAL'],
+                    'n_errors': entry['log_stats']['ERROR'],
+                    'n_warnings': entry['log_stats']['WARNING'],
+                    'processing_errors': entry['processing_errors'],
+                }
+                for entry in upload['entries']
+            ]
+        uploads.append(upload_data)
+    return {
+        'm_def': SUMMARY_SECTION_DEF,
+        'workflow_id': workflow_id,
+        'mode': detailed_summary['mode'],
+        'total_entries': detailed_summary['total_entries'],
+        'report_file': summary_filename,
+        'problem_uploads': detailed_summary['problem_uploads'],
+        'uploads': uploads,
     }
 
 
