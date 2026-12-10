@@ -59,16 +59,17 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     """Build summary payload after all uploads have been reprocessed.
 
     Creates both a detailed summary (saved to file) and a compact summary (returned).
-    Below ``summary_entry_threshold`` total entries the detailed summary holds full
-    per-entry metadata and chronological logs. Above it, the per-entry logs would make
-    the file unmanageable, so the summary keeps only aggregate statistics plus a Kibana
-    pointer and the logs are inspected in Kibana instead.
+    Up to ``summary_entry_threshold`` total entries the detailed summary holds one
+    block per entry with its status, log counts, processing errors and the critical,
+    error and warning messages. Above it the summary keeps only aggregate statistics
+    plus a Kibana pointer. Without a threshold (``None``) the per-entry blocks are
+    always written. The full logs are not copied; they are read on the entries.
     """
     threshold, kibana_base_url = _get_summary_config()
 
     uploads = [Upload.get(upload_id) for upload_id in data.upload_ids]
     total_entries = sum(upload.total_entries_count for upload in uploads)
-    defer_to_kibana = total_entries > threshold
+    defer_to_kibana = threshold is not None and total_entries > threshold
 
     detailed_summary: dict = {
         'mode': 'kibana' if defer_to_kibana else 'full',
@@ -180,7 +181,7 @@ def _get_or_create_summary_upload(user_id: str) -> Upload:
     return summary_upload
 
 
-def _get_summary_config() -> tuple[int, str]:
+def _get_summary_config() -> tuple[int | None, str]:
     """Read summary settings (entry threshold, Kibana base URL) from the entry point."""
     entry_point = config.get_plugin_entry_point(ACTION_ENTRY_POINT_ID)
     return entry_point.summary_entry_threshold, entry_point.kibana_base_url
@@ -215,13 +216,13 @@ def _count_logs_by_level(logs: list) -> dict[str, int]:
 
 
 def _extract_high_priority_logs(logs: list, entry_id: str) -> list[dict]:
-    """Extract high-priority logs (CRITICAL, ERROR, WARNING, DEBUG) with their indices.
+    """Extract high-priority logs (CRITICAL, ERROR, WARNING) with their indices.
 
-    The returned logs are sorted by severity (CRITICAL first, then ERROR, WARNING,
-    DEBUG) and carry the array index into the entry's chronological ``logs`` for quick
-    navigation.
+    The returned logs are sorted by severity (CRITICAL first, then ERROR, WARNING)
+    and carry their position in the entry's chronological processing logs, to find
+    the message and its context on the entry.
     """
-    level_priority = {'CRITICAL': 0, 'ERROR': 1, 'WARNING': 2, 'DEBUG': 3}
+    level_priority = {'CRITICAL': 0, 'ERROR': 1, 'WARNING': 2}
     high_priority_logs = [
         {
             'level': log['level'],
@@ -248,7 +249,6 @@ def _build_entry_summary(upload: Upload, entry: Entry) -> dict:
         'log_stats': _count_logs_by_level(logs),
         'high_priority_logs': _extract_high_priority_logs(logs, entry.entry_id),
         'processing_errors': processing_errors,
-        'logs': logs,  # Keep in chronological order
     }
 
 
