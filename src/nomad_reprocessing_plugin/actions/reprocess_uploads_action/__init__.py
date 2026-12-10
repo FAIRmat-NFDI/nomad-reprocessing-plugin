@@ -10,13 +10,13 @@ class ReprocessUploadsActionEntryPoint(ActionEntryPoint):
     task_queue: str = Field(
         default=TaskQueue.CPU, description='Determines the task queue for this action'
     )
-    summary_entry_threshold: int = Field(
+    summary_entry_threshold: int | None = Field(
         default=200,
         description=(
             'Maximum total number of entries across all reprocessed uploads for '
-            'which a full per-entry JSON summary is written. Above this count the '
-            'summary keeps only aggregate statistics and a Kibana pointer, and the '
-            'individual logs must be inspected in Kibana instead.'
+            'which the JSON summary holds one block per entry. Above this count the '
+            'summary keeps only aggregate statistics and a Kibana pointer. Set to '
+            '`null` to always write the per-entry blocks.'
         ),
     )
     kibana_base_url: str = Field(
