@@ -75,7 +75,7 @@ FULL_ENTRY = {
                     'u1',
                     'SUCCESS',
                     (1, 0, 1, 0, 2),
-                    entries=[
+                    entry_summaries=[
                         {
                             'entry_id': 'u1-e1',
                             'mainfile': 'file_1.out',
@@ -101,7 +101,7 @@ FULL_ENTRY = {
                 },
             },
             [],
-            [_upload_data('u1', 'SUCCESS', (0, 0, 0, 0, 0), entries=[])],
+            [_upload_data('u1', 'SUCCESS', (0, 0, 0, 0, 0), entry_summaries=[])],
             id='empty-upload',
         ),
         pytest.param(
@@ -183,7 +183,7 @@ def test_build_summary_entry_data(
         'total_entries': detailed_summary['total_entries'],
         'report_file': 'summary.json',
         'problem_uploads': expected_problem_uploads,
-        'uploads': expected_uploads,
+        'upload_summaries': expected_uploads,
     }
 
 
@@ -210,9 +210,9 @@ def test_summary_entry_data_loads_with_schema():
 
     assert isinstance(archive.data, ReprocessingSummary)
     assert archive.data.problem_uploads == ['u1']
-    upload = archive.data.uploads[0]
+    upload = archive.data.upload_summaries[0]
     assert (upload.upload_id, upload.status, upload.failed) == ('u1', 'FAILURE', 1)
-    entry = upload.entries[0]
+    entry = upload.entry_summaries[0]
     assert (entry.mainfile, entry.status, entry.n_warnings) == (
         'file_1.out',
         'FAILURE',

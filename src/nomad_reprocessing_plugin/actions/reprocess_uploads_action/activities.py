@@ -221,7 +221,7 @@ def _build_summary_entry_data(
         if 'url' in kibana:
             upload_data['kibana_url'] = kibana['url']
         if 'entries' in upload:
-            upload_data['entries'] = [
+            upload_data['entry_summaries'] = [
                 {
                     'entry_id': entry['entry_id'],
                     'mainfile': entry['mainfile'],
@@ -242,7 +242,7 @@ def _build_summary_entry_data(
         'total_entries': detailed_summary['total_entries'],
         'report_file': summary_filename,
         'problem_uploads': detailed_summary['problem_uploads'],
-        'uploads': uploads,
+        'upload_summaries': uploads,
     }
 
 

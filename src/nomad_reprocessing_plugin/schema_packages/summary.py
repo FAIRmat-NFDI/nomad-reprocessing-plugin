@@ -64,7 +64,7 @@ class UploadSummary(ArchiveSection):
         description='Link to that query in Kibana, if the deployment configures a Kibana URL.',
     )
 
-    entries = SubSection(
+    entry_summaries = SubSection(
         section_def=EntrySummary,
         repeats=True,
         description='One section per entry, for runs up to the entry threshold.',
@@ -95,7 +95,7 @@ class ReprocessingSummary(Schema):
         description='Ids of the uploads that failed or have unprocessed entries.',
     )
 
-    uploads = SubSection(
+    upload_summaries = SubSection(
         section_def=UploadSummary,
         repeats=True,
         description='One section per target upload.',
