@@ -51,6 +51,23 @@ async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
             failed_entries=upload.failed_entries_count,
         )
         if upload.process_status in ProcessStatus.STATUSES_COMPLETED:
+            unprocessed = upload.total_entries_count - upload.processed_entries_count
+            log = (
+                logger.warning
+                if upload.process_status != ProcessStatus.SUCCESS or unprocessed
+                else logger.info
+            )
+            log(
+                'upload reprocessed',
+                upload_id=data.upload_id,
+                status=upload.process_status,
+                total_entries=upload.total_entries_count,
+                successful_entries=(
+                    upload.processed_entries_count - upload.failed_entries_count
+                ),
+                failed_entries=upload.failed_entries_count,
+                unprocessed_entries=unprocessed,
+            )
             return
 
 
@@ -148,6 +165,12 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         upload_id=summary_upload.upload_id,
         summary_entry_id=generate_entry_id(summary_upload.upload_id, entry_filename),
     )
+    if detailed_summary['problem_uploads']:
+        logger.error(
+            'reprocessing failed',
+            reason='uploads failed or have unprocessed entries',
+            problem_uploads=detailed_summary['problem_uploads'],
+        )
     return {
         'summary_upload_id': summary_upload.upload_id,
         'summary_file': summary_filename,

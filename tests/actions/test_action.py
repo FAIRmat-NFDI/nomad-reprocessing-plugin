@@ -151,15 +151,37 @@ def _patch_summary_upload(monkeypatch, upload: 'FakeUpload'):
 
 
 @pytest.mark.asyncio
-async def test_reprocess_upload_activity_polls_until_processed(monkeypatch):
-    states = ['RUNNING', 'RUNNING', 'SUCCESS']
+@pytest.mark.parametrize(
+    'final_status, counts, expected',
+    [
+        pytest.param('SUCCESS', (1, 1, 0), ('info', 1, 0), id='clean'),
+        pytest.param('SUCCESS', (2, 1, 0), ('warning', 1, 1), id='entries-skipped'),
+        pytest.param('SUCCESS', (3, 3, 1), ('info', 2, 0), id='entry-failures-only'),
+        pytest.param('FAILURE', (2, 2, 0), ('warning', 2, 0), id='upload-failed'),
+        pytest.param('SUCCESS', (0, 0, 0), ('info', 0, 0), id='empty-upload'),
+    ],
+)
+async def test_reprocess_upload_activity_polls_until_processed(
+    monkeypatch, final_status, counts, expected
+):
+    """Each poll logs a snapshot; the last one is followed by the upload's final
+    counts, as a warning if the upload failed or left entries unprocessed."""
+    total, processed, failed = counts
+    expected_level, expected_successful, expected_unprocessed = expected
+    states = ['RUNNING', 'RUNNING', final_status]
     state_index = {'value': 0}
 
     class FakeUploadAPI:
         @staticmethod
         def get(upload_id: str):
             index = min(state_index['value'], len(states) - 1)
-            upload = FakeUpload(upload_id, process_status=states[index])
+            upload = FakeUpload(
+                upload_id,
+                n_entries=total,
+                process_status=states[index],
+                processed_entries_count=processed,
+                failed_entries_count=failed,
+            )
             state_index['value'] += 1
             return upload
 
@@ -179,12 +201,25 @@ async def test_reprocess_upload_activity_polls_until_processed(monkeypatch):
     progress = {
         'event': 'reprocessing progress',
         'upload_id': 'u1',
-        'processed_entries': 1,
-        'total_entries': 1,
-        'failed_entries': 0,
+        'processed_entries': processed,
+        'total_entries': total,
+        'failed_entries': failed,
         'log_level': 'info',
     }
-    assert logs == [progress, progress]
+    assert logs == [
+        progress,
+        progress,
+        {
+            'event': 'upload reprocessed',
+            'upload_id': 'u1',
+            'status': final_status,
+            'total_entries': total,
+            'successful_entries': expected_successful,
+            'failed_entries': failed,
+            'unprocessed_entries': expected_unprocessed,
+            'log_level': expected_level,
+        },
+    ]
 
 
 @pytest.mark.asyncio
@@ -556,16 +591,29 @@ async def test_build_reprocess_summary_problem_uploads(
     _patch_summary_upload(monkeypatch, summary_upload)
     _patch_summary_config(monkeypatch, threshold=200)
 
-    result = await build_reprocess_summary(
-        BuildReprocessSummaryInput(
-            user_id='user-1',
-            workflow_id='wf',
-            upload_ids=[upload.upload_id for upload in uploads],
+    with capture_logs() as logs:
+        result = await build_reprocess_summary(
+            BuildReprocessSummaryInput(
+                user_id='user-1',
+                workflow_id='wf',
+                upload_ids=[upload.upload_id for upload in uploads],
+            )
         )
-    )
 
     payload = json.loads(summary_upload.written_files['reprocessing_summary_wf.json'])
     assert result['problem_uploads'] == expected_problem_uploads
+    failure_logs = [log for log in logs if log['event'] == 'reprocessing failed']
+    if expected_problem_uploads:
+        assert failure_logs == [
+            {
+                'event': 'reprocessing failed',
+                'reason': 'uploads failed or have unprocessed entries',
+                'problem_uploads': expected_problem_uploads,
+                'log_level': 'error',
+            }
+        ]
+    else:
+        assert failure_logs == []
     assert payload['problem_uploads'] == expected_problem_uploads
     assert {
         upload_id: upload['stats']['unprocessed']
