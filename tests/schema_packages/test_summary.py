@@ -5,7 +5,11 @@ from nomad_reprocessing_plugin.actions.reprocess_uploads_action.activities impor
     SUMMARY_SECTION_DEF,
     _build_summary_entry_data,
 )
-from nomad_reprocessing_plugin.schema_packages.summary import ReprocessingSummary
+from nomad_reprocessing_plugin.schema_packages.summary import (
+    EntrySummary,
+    ReprocessingSummary,
+    UploadSummary,
+)
 
 
 def _stats(total: int, successful: int, failed: int, warnings: int = 0) -> dict:
@@ -209,6 +213,8 @@ def test_summary_entry_data_loads_with_schema():
     archive = EntryArchive.m_from_dict({'data': data})
 
     assert isinstance(archive.data, ReprocessingSummary)
+    assert UploadSummary.m_def.more['label_quantity'] == 'upload_id'
+    assert EntrySummary.m_def.more['label_quantity'] == 'entry_id'
     assert archive.data.problem_uploads == ['u1']
     upload = archive.data.upload_summaries[0]
     assert (upload.upload_id, upload.status, upload.failed) == ('u1', 'FAILURE', 1)

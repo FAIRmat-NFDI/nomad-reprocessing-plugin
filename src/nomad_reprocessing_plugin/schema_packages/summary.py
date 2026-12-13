@@ -9,7 +9,7 @@ m_package = SchemaPackage()
 class EntrySummary(ArchiveSection):
     """Outcome of the reprocessing for one entry of a target upload."""
 
-    m_def = Section(label_quantity='mainfile')
+    m_def = Section(label_quantity='entry_id')
 
     entry_id = Quantity(type=str, description='Id of the entry.')
     mainfile = Quantity(type=str, description='Path of the entry mainfile.')
