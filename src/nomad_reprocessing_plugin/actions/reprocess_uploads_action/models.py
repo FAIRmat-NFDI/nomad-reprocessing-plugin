@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def parse_upload_id_list(value: str | list[str]) -> list[str]:
@@ -56,8 +56,9 @@ class ReprocessUploadsWorkflowInput(BaseModel):
         description=(
             'Optional context upload the run is associated with. The GUI auto-fills '
             'it from the project when the action is launched there, so the run '
-            'appears under that upload in the action history. Not a reprocess target '
-            'and not used to store the summary.'
+            'appears under that upload in the action history. Leave it empty to file '
+            'the run under your Reprocessing summaries project. Not a reprocess '
+            'target and not used to store the summary.'
         ),
     )
     user_id: str = Field(
@@ -73,6 +74,22 @@ class ReprocessUploadsWorkflowInput(BaseModel):
     def validate_target_upload_ids(cls, v):
         """Parse target_upload_ids from either list or comma-separated string."""
         return parse_upload_id_list(v)
+
+    @model_validator(mode='after')
+    def default_upload_id(self):
+        """File a run without context upload under the user's summaries upload.
+
+        The action history lists a run under the `upload_id` it was started with,
+        so without a default the run belongs to no project.
+        """
+        if not self.upload_id:
+            from nomad_reprocessing_plugin.actions.reprocess_uploads_action import (
+                activities,
+            )
+
+            summary_upload = activities._get_or_create_summary_upload(self.user_id)
+            self.upload_id = summary_upload.upload_id
+        return self
 
 
 class ReprocessSingleUploadInput(BaseModel):

@@ -39,8 +39,9 @@ Both formats are automatically handled by the plugin's input validation.
 
 The optional `upload_id` field is separate: it is the context upload the run is
 associated with (for the per-upload action history), not a reprocess target. The GUI
-auto-fills it when the action is launched from a project, so it normally does not need
-to be set by hand.
+auto-fills it when the action is launched from a project; left empty, it is set to the
+initiating user's "Reprocessing summaries" upload, so every run is listed under a
+project.
 
 ### Triggering via API
 
