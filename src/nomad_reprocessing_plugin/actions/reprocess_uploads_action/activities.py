@@ -70,8 +70,8 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
 
     Creates both a detailed summary (saved to file) and a compact summary (returned).
     Up to ``summary_entry_threshold`` total entries the detailed summary holds one
-    block per entry with its status, log counts, processing errors and the critical,
-    error and warning messages. Above it the summary keeps only aggregate statistics
+    block per entry with its status, log counts, processing errors and the critical
+    and error messages. Above it the summary keeps only aggregate statistics
     plus a Kibana pointer. Without a threshold (``None``) the per-entry blocks are
     always written. The full logs are not copied; they are read on the entries.
     """
@@ -238,13 +238,13 @@ def _count_logs_by_level(logs: list) -> dict[str, int]:
 
 
 def _extract_high_priority_logs(logs: list, entry_id: str) -> list[dict]:
-    """Extract high-priority logs (CRITICAL, ERROR, WARNING) with their indices.
+    """Extract high-priority logs (CRITICAL, ERROR) with their indices.
 
-    The returned logs are sorted by severity (CRITICAL first, then ERROR, WARNING)
+    The returned logs are sorted by severity (CRITICAL first, then ERROR)
     and carry their position in the entry's chronological processing logs, to find
     the message and its context on the entry.
     """
-    level_priority = {'CRITICAL': 0, 'ERROR': 1, 'WARNING': 2}
+    level_priority = {'CRITICAL': 0, 'ERROR': 1}
     high_priority_logs = [
         {
             'level': log['level'],

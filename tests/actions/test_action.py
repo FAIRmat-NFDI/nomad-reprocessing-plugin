@@ -299,15 +299,7 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
                         'DEBUG': 0,
                         'CRITICAL': 0,
                     },
-                    'high_priority_logs': [
-                        {
-                            'level': 'WARNING',
-                            'event': 'watch out',
-                            'entry_id': 'u1-e1',
-                            'index': 1,
-                            'timestamp': 't1',
-                        }
-                    ],
+                    'high_priority_logs': [],
                     'processing_errors': [],
                 }
             ],
@@ -725,8 +717,8 @@ async def test_reprocess_uploads_workflow_fails_on_problem_uploads(
 
 @pytest.mark.asyncio
 async def test_build_reprocess_summary_lists_no_debug_logs(monkeypatch):
-    """Critical, error and warning messages are listed by severity with their position
-    in the entry's logs; debug and info messages are only counted."""
+    """Critical and error messages are listed by severity with their position in
+    the entry's logs; warning, info and debug messages are only counted."""
     upload = FakeUpload('u1', n_entries=1)
     upload.upload_files = _UploadFiles(
         {
@@ -763,5 +755,4 @@ async def test_build_reprocess_summary_lists_no_debug_logs(monkeypatch):
     assert [(log['level'], log['index']) for log in entry['high_priority_logs']] == [
         ('CRITICAL', 4),
         ('ERROR', 3),
-        ('WARNING', 1),
     ]
