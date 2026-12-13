@@ -28,6 +28,11 @@ ACTION_ENTRY_POINT_ID = (
 # Elasticsearch/Kibana index pattern that NOMAD's Logstash log shipping writes to.
 KIBANA_LOG_INDEX = 'nomad-logs-*'
 
+# Section definition of the summary entry, see schema_packages/summary.py.
+SUMMARY_SECTION_DEF = (
+    'nomad_reprocessing_plugin.schema_packages.summary.ReprocessingSummary'
+)
+
 # Name of the dedicated upload that collects reprocessing summaries. One such upload
 # per initiating user holds every run's summary artifact.
 SUMMARY_UPLOAD_NAME = 'Reprocessing summaries'
@@ -129,10 +134,11 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     ) as summary_file:
         json.dump(detailed_summary, summary_file, indent=2)
 
-    # Also record the run as a searchable entry: a metadata-only archive file whose
-    # standard EntryMetadata makes the run queryable by which uploads it touched.
-    # `references` holds the reprocessed upload ids; `comment` carries compact stats
-    # and points back to the detailed artifact.
+    # Also record the run as a searchable entry: an archive file whose standard
+    # EntryMetadata makes the run queryable by which uploads it touched and whose
+    # `data` shows the results on the entry page. `references` holds the reprocessed
+    # upload ids; `comment` carries compact stats and points back to the detailed
+    # artifact.
     total_failures = sum(upload.failed_entries_count for upload in uploads)
     entry_filename = f'reprocessing_summary_{data.workflow_id}.archive.json'
     entry_archive = {
@@ -146,7 +152,10 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
                 f'mode={detailed_summary["mode"]}; '
                 f'details: {summary_filename}'
             ),
-        }
+        },
+        'data': _build_summary_entry_data(
+            detailed_summary, data.workflow_id, summary_filename
+        ),
     }
     with summary_upload.staging_upload_files.raw_file(
         entry_filename, 'wt'
@@ -181,6 +190,64 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     }
 
 
+def _build_summary_entry_data(
+    detailed_summary: dict, workflow_id: str, summary_filename: str
+) -> dict:
+    """Build the `data` section of the summary entry from the detailed summary.
+
+    The section follows `ReprocessingSummary`. It repeats the statistics of the
+    report but none of the log messages; entries are only listed if the report
+    lists them.
+    """
+    uploads = []
+    for upload_id, upload in detailed_summary['uploads'].items():
+        stats = upload['stats']
+        upload_data = {
+            'upload_id': upload_id,
+            'upload_name': upload['upload_name'],
+            'status': upload['status'],
+            'total_entries': stats['total_entries'],
+            'successful': stats['successful'],
+            'failed': stats['failed'],
+            'unprocessed': stats['unprocessed'],
+            'n_critical': stats['total_critical'],
+            'n_errors': stats['total_errors'],
+            'n_warnings': stats['total_warnings'],
+            'n_info': stats['total_info'],
+            'n_debug': stats['total_debug'],
+        }
+        kibana = upload.get('kibana', {})
+        if 'query' in kibana:
+            upload_data['kibana_query'] = kibana['query']
+        if 'url' in kibana:
+            upload_data['kibana_url'] = kibana['url']
+        if 'entries' in upload:
+            upload_data['entry_summaries'] = [
+                {
+                    'entry_id': entry['entry_id'],
+                    'entry_name': entry['entry_name'],
+                    'mainfile': entry['mainfile'],
+                    'parser': entry['parser'],
+                    'status': entry['status'],
+                    'n_critical': entry['log_stats']['CRITICAL'],
+                    'n_errors': entry['log_stats']['ERROR'],
+                    'n_warnings': entry['log_stats']['WARNING'],
+                    'processing_errors': entry['processing_errors'],
+                }
+                for entry in upload['entries']
+            ]
+        uploads.append(upload_data)
+    return {
+        'm_def': SUMMARY_SECTION_DEF,
+        'workflow_id': workflow_id,
+        'mode': detailed_summary['mode'],
+        'total_entries': detailed_summary['total_entries'],
+        'report_file': summary_filename,
+        'problem_uploads': detailed_summary['problem_uploads'],
+        'upload_summaries': uploads,
+    }
+
+
 def _get_or_create_summary_upload(user_id: str) -> Upload:
     """Return the dedicated reprocessing upload for a user, creating it if needed.
 
@@ -209,11 +276,12 @@ def _get_summary_config() -> tuple[int | None, str]:
     return entry_point.summary_entry_threshold, entry_point.kibana_base_url
 
 
-def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list]:
-    """Read processing logs and processing errors from an entry's archive.
+def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list, str]:
+    """Read processing logs, processing errors and the title from an entry's archive.
 
-    Returns empty lists when the archive is missing or unreadable (e.g. an entry that
-    was dropped during reprocessing because its mainfile no longer matched a parser).
+    Returns empty lists and an empty title when the archive is missing or unreadable
+    (e.g. an entry that was dropped during reprocessing because its mainfile no
+    longer matched a parser).
     """
     try:
         with upload.upload_files.read_archive(entry.entry_id) as archive:
@@ -221,10 +289,11 @@ def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list]:
             logs = entry_archive.get('processing_logs', []) or []
             metadata = entry_archive.get('metadata', {})
             processing_errors = metadata.get('processing_errors', []) or []
+            entry_name = metadata.get('entry_name') or ''
     except (ArchiveError, KeyError, FileNotFoundError):
         logger.warning('could not read archive', entry_id=entry.entry_id)
-        return [], []
-    return list(logs), list(processing_errors)
+        return [], [], ''
+    return list(logs), list(processing_errors), entry_name
 
 
 def _count_logs_by_level(logs: list) -> dict[str, int]:
@@ -262,9 +331,10 @@ def _extract_high_priority_logs(logs: list, entry_id: str) -> list[dict]:
 
 def _build_entry_summary(upload: Upload, entry: Entry) -> dict:
     """Read processing logs from archive and build entry summary with metadata."""
-    logs, processing_errors = _read_entry_logs(upload, entry)
+    logs, processing_errors, entry_name = _read_entry_logs(upload, entry)
     return {
         'entry_id': entry.entry_id,
+        'entry_name': entry_name,
         'mainfile': entry.mainfile or '',
         'parser': entry.parser_name or '',
         'status': entry.process_status,
@@ -307,6 +377,7 @@ def _build_full_upload_summary(
         for level in LOG_LEVELS
     }
     return {
+        'upload_name': upload.upload_name or '',
         'status': upload.process_status,
         'stats': _upload_stats(upload, successful_entries, failed_entries, log_totals),
         'entries': entries,
@@ -328,10 +399,11 @@ def _build_kibana_upload_summary(
     """
     log_totals = {level: 0 for level in LOG_LEVELS}
     for entry in upload.entries_sublist(0, upload.total_entries_count):
-        logs, _ = _read_entry_logs(upload, entry)
+        logs, _, _ = _read_entry_logs(upload, entry)
         for level, count in _count_logs_by_level(logs).items():
             log_totals[level] += count
     return {
+        'upload_name': upload.upload_name or '',
         'status': upload.process_status,
         'stats': _upload_stats(upload, successful_entries, failed_entries, log_totals),
         'kibana': _build_kibana_pointer(upload.upload_id, workflow_id, kibana_base_url),

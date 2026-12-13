@@ -61,15 +61,19 @@ class _StagingFiles:
 
 
 class _UploadFiles:
-    def __init__(self, archive_logs: dict[str, list]):
+    def __init__(self, archive_logs: dict[str, list], entry_name: str | None = None):
         self._archive_logs = archive_logs
+        self._entry_name = entry_name
 
     def read_archive(self, entry_id: str):
         logs = self._archive_logs.get(entry_id, [])
+        archive = {'processing_logs': logs}
+        if self._entry_name is not None:
+            archive['metadata'] = {'entry_name': self._entry_name}
 
         class _Ctx:
             def __enter__(self):
-                return {entry_id: {'processing_logs': logs}}
+                return {entry_id: archive}
 
             def __exit__(self, _exc_type, _exc, _tb):
                 return False
@@ -79,17 +83,20 @@ class _UploadFiles:
 
 class FakeUpload:
     """Fake upload with ``n_entries`` entries, each carrying one INFO and one WARNING
-    processing log."""
+    processing log, and, if given, the title ``entry_name``."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917
         self,
         upload_id: str,
         n_entries: int = 1,
         process_status: str = 'SUCCESS',
         failed_entries_count: int = 0,
         processed_entries_count: int | None = None,
+        upload_name: str | None = None,
+        entry_name: str | None = None,
     ):
         self.upload_id = upload_id
+        self.upload_name = upload_name
         self.process_status = process_status
         self.total_entries_count = n_entries
         self.processed_entries_count = (
@@ -116,7 +123,7 @@ class FakeUpload:
             ]
             for entry in self._entries
         }
-        self.upload_files = _UploadFiles(archive_logs)
+        self.upload_files = _UploadFiles(archive_logs, entry_name)
 
     def entries_sublist(self, start: int, end: int):
         return self._entries[start:end]
@@ -216,8 +223,9 @@ async def test_reprocess_upload_activity_polls_until_processed(
 
 @pytest.mark.asyncio
 async def test_build_reprocess_summary_full_mode(monkeypatch):
-    """Below the threshold the summary holds one block per entry, without its logs."""
-    uploads: dict[str, FakeUpload] = {}
+    """Below the threshold the summary holds one block per entry, without its logs,
+    and the titles of the upload and its entries."""
+    uploads = {'u1': FakeUpload('u1', upload_name='My upload', entry_name='He GW')}
     monkeypatch.setattr(f'{ACTIVITIES_MODULE}.Upload', _fake_upload_api(uploads))
     summary_upload = FakeUpload('reprocessing-upload', n_entries=0)
     _patch_summary_upload(monkeypatch, summary_upload)
@@ -274,6 +282,7 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
     assert payload['total_entries'] == 1
     assert payload['uploads'] == {
         'u1': {
+            'upload_name': 'My upload',
             'status': 'SUCCESS',
             'stats': {
                 'total_entries': 1,
@@ -289,6 +298,7 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
             'entries': [
                 {
                     'entry_id': 'u1-e1',
+                    'entry_name': 'He GW',
                     'mainfile': 'file_1.out',
                     'parser': 'fake_parser',
                     'status': 'SUCCESS',
