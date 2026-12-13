@@ -8,6 +8,7 @@ from nomad.config import config
 from nomad.files import StagingUploadFiles
 from nomad.processing.base import ProcessStatus
 from nomad.processing.data import Entry, Upload
+from nomad.utils import generate_entry_id
 from nomad.utils.structlogging import get_logger
 from temporalio import activity
 
@@ -42,15 +43,24 @@ async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
     while True:
         await asyncio.sleep(5)
         upload = Upload.get(data.upload_id)
-        logger.info(
-            'reprocessing progress: upload_id: %s, %s/%s entries processed, '
-            '%s failures.',
-            data.upload_id,
-            upload.processed_entries_count,
-            upload.total_entries_count,
-            upload.failed_entries_count,
-        )
         if upload.process_status in ProcessStatus.STATUSES_COMPLETED:
+            unprocessed = upload.total_entries_count - upload.processed_entries_count
+            log = (
+                logger.warning
+                if upload.process_status != ProcessStatus.SUCCESS or unprocessed
+                else logger.info
+            )
+            log(
+                'upload reprocessed',
+                upload_id=data.upload_id,
+                status=upload.process_status,
+                total_entries=upload.total_entries_count,
+                successful_entries=(
+                    upload.processed_entries_count - upload.failed_entries_count
+                ),
+                failed_entries=upload.failed_entries_count,
+                unprocessed_entries=unprocessed,
+            )
             return
 
 
@@ -73,6 +83,7 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     detailed_summary: dict = {
         'mode': 'kibana' if defer_to_kibana else 'full',
         'total_entries': total_entries,
+        'problem_uploads': [],
         'uploads': {},
     }
     compact_results: list[dict] = []
@@ -82,6 +93,11 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
             upload.processed_entries_count - upload.failed_entries_count
         )
         failed_entries = upload.failed_entries_count
+        if (
+            upload.process_status != ProcessStatus.SUCCESS
+            or upload.processed_entries_count < upload.total_entries_count
+        ):
+            detailed_summary['problem_uploads'].append(upload.upload_id)
         compact_results.append(
             {
                 'upload_id': upload.upload_id,
@@ -124,7 +140,9 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
             'references': list(data.upload_ids),
             'comment': (
                 f'{len(uploads)} upload(s), {total_entries} entries, '
-                f'{total_failures} failures; mode={detailed_summary["mode"]}; '
+                f'{total_failures} failures, '
+                f'{len(detailed_summary["problem_uploads"])} problem upload(s); '
+                f'mode={detailed_summary["mode"]}; '
                 f'details: {summary_filename}'
             ),
         }
@@ -135,16 +153,29 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         json.dump(entry_archive, entry_file, indent=2)
     summary_upload.process_upload(path_filter=entry_filename)
 
-    logger.info(
-        'reprocessing summary written: upload_id: %s, file: %s, entry: %s',
-        summary_upload.upload_id,
-        summary_filename,
-        entry_filename,
+    totals = {
+        key: sum(
+            upload['stats'][key] for upload in detailed_summary['uploads'].values()
+        )
+        for key in ('successful', 'failed', 'unprocessed')
+    }
+    log = logger.error if detailed_summary['problem_uploads'] else logger.info
+    log(
+        'reprocessing finished',
+        uploads=len(detailed_summary['uploads']),
+        total_entries=total_entries,
+        successful_entries=totals['successful'],
+        failed_entries=totals['failed'],
+        unprocessed_entries=totals['unprocessed'],
+        problem_uploads=detailed_summary['problem_uploads'],
+        summary_upload_id=summary_upload.upload_id,
+        summary_entry_id=generate_entry_id(summary_upload.upload_id, entry_filename),
     )
     return {
         'summary_upload_id': summary_upload.upload_id,
         'summary_file': summary_filename,
         'summary_entry_mainfile': entry_filename,
+        'problem_uploads': detailed_summary['problem_uploads'],
         'uploads': compact_results,
     }
 
@@ -190,7 +221,7 @@ def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list]:
             metadata = entry_archive.get('metadata', {})
             processing_errors = metadata.get('processing_errors', []) or []
     except (ArchiveError, KeyError, FileNotFoundError):
-        logger.warning('could not read archive for entry %s', entry.entry_id)
+        logger.warning('could not read archive', entry_id=entry.entry_id)
         return [], []
     return list(logs), list(processing_errors)
 
@@ -254,6 +285,7 @@ def _upload_stats(
         'total_entries': upload.total_entries_count,
         'successful': successful_entries,
         'failed': failed_entries,
+        'unprocessed': upload.total_entries_count - successful_entries - failed_entries,
         'total_errors': log_totals['ERROR'],
         'total_warnings': log_totals['WARNING'],
         'total_info': log_totals['INFO'],
