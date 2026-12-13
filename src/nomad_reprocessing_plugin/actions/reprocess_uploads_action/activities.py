@@ -8,6 +8,7 @@ from nomad.config import config
 from nomad.files import StagingUploadFiles
 from nomad.processing.base import ProcessStatus
 from nomad.processing.data import Entry, Upload
+from nomad.utils import generate_entry_id
 from nomad.utils.structlogging import get_logger
 from temporalio import activity
 
@@ -145,8 +146,7 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     logger.info(
         'reprocessing summary written',
         upload_id=summary_upload.upload_id,
-        summary_file=summary_filename,
-        summary_entry_mainfile=entry_filename,
+        summary_entry_id=generate_entry_id(summary_upload.upload_id, entry_filename),
     )
     return {
         'summary_upload_id': summary_upload.upload_id,

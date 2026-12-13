@@ -207,8 +207,7 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
         {
             'event': 'reprocessing summary written',
             'upload_id': 'reprocessing-upload',
-            'summary_file': 'reprocessing_summary_wf-123.json',
-            'summary_entry_mainfile': 'reprocessing_summary_wf-123.archive.json',
+            'summary_entry_id': 'QDQvk3A7pSFKiH6sJgdPLGrxPORG',
             'log_level': 'info',
         }
     ]
