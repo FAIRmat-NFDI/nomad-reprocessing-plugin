@@ -9,9 +9,14 @@ m_package = SchemaPackage()
 class EntrySummary(ArchiveSection):
     """Outcome of the reprocessing for one entry of a target upload."""
 
-    m_def = Section(label_quantity='entry_id')
+    m_def = Section(label_quantity='label')
 
     entry_id = Quantity(type=str, description='Id of the entry.')
+    entry_name = Quantity(type=str, description='Title of the entry.')
+    label = Quantity(
+        type=str,
+        description='Title of the entry, else its id. Labels the entry in the GUI.',
+    )
     mainfile = Quantity(type=str, description='Path of the entry mainfile.')
     parser = Quantity(type=str, description='Name of the parser stored on the entry.')
     status = Quantity(
@@ -30,13 +35,23 @@ class EntrySummary(ArchiveSection):
         description='Error messages recorded for the processing of the entry.',
     )
 
+    def normalize(self, archive, logger) -> None:
+        """Label the entry by its title, or by its id when it has none."""
+        super().normalize(archive, logger)
+        self.label = self.entry_name or self.entry_id
+
 
 class UploadSummary(ArchiveSection):
     """Outcome of the reprocessing for one target upload."""
 
-    m_def = Section(label_quantity='upload_id')
+    m_def = Section(label_quantity='label')
 
     upload_id = Quantity(type=str, description='Id of the reprocessed upload.')
+    upload_name = Quantity(type=str, description='Title of the reprocessed upload.')
+    label = Quantity(
+        type=str,
+        description='Title of the upload, else its id. Labels the upload in the GUI.',
+    )
     status = Quantity(
         type=str, description='Process status of the upload after the run.'
     )
@@ -69,6 +84,11 @@ class UploadSummary(ArchiveSection):
         repeats=True,
         description='One section per entry, for runs up to the entry threshold.',
     )
+
+    def normalize(self, archive, logger) -> None:
+        """Label the upload by its title, or by its id when it has none."""
+        super().normalize(archive, logger)
+        self.label = self.upload_name or self.upload_id
 
 
 class ReprocessingSummary(Schema):

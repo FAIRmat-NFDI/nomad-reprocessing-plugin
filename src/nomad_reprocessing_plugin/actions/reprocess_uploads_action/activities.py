@@ -204,6 +204,7 @@ def _build_summary_entry_data(
         stats = upload['stats']
         upload_data = {
             'upload_id': upload_id,
+            'upload_name': upload['upload_name'],
             'status': upload['status'],
             'total_entries': stats['total_entries'],
             'successful': stats['successful'],
@@ -224,6 +225,7 @@ def _build_summary_entry_data(
             upload_data['entry_summaries'] = [
                 {
                     'entry_id': entry['entry_id'],
+                    'entry_name': entry['entry_name'],
                     'mainfile': entry['mainfile'],
                     'parser': entry['parser'],
                     'status': entry['status'],
@@ -274,11 +276,12 @@ def _get_summary_config() -> tuple[int | None, str]:
     return entry_point.summary_entry_threshold, entry_point.kibana_base_url
 
 
-def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list]:
-    """Read processing logs and processing errors from an entry's archive.
+def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list, str]:
+    """Read processing logs, processing errors and the title from an entry's archive.
 
-    Returns empty lists when the archive is missing or unreadable (e.g. an entry that
-    was dropped during reprocessing because its mainfile no longer matched a parser).
+    Returns empty lists and an empty title when the archive is missing or unreadable
+    (e.g. an entry that was dropped during reprocessing because its mainfile no
+    longer matched a parser).
     """
     try:
         with upload.upload_files.read_archive(entry.entry_id) as archive:
@@ -286,10 +289,11 @@ def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list]:
             logs = entry_archive.get('processing_logs', []) or []
             metadata = entry_archive.get('metadata', {})
             processing_errors = metadata.get('processing_errors', []) or []
+            entry_name = metadata.get('entry_name') or ''
     except (ArchiveError, KeyError, FileNotFoundError):
         logger.warning('could not read archive', entry_id=entry.entry_id)
-        return [], []
-    return list(logs), list(processing_errors)
+        return [], [], ''
+    return list(logs), list(processing_errors), entry_name
 
 
 def _count_logs_by_level(logs: list) -> dict[str, int]:
@@ -327,9 +331,10 @@ def _extract_high_priority_logs(logs: list, entry_id: str) -> list[dict]:
 
 def _build_entry_summary(upload: Upload, entry: Entry) -> dict:
     """Read processing logs from archive and build entry summary with metadata."""
-    logs, processing_errors = _read_entry_logs(upload, entry)
+    logs, processing_errors, entry_name = _read_entry_logs(upload, entry)
     return {
         'entry_id': entry.entry_id,
+        'entry_name': entry_name,
         'mainfile': entry.mainfile or '',
         'parser': entry.parser_name or '',
         'status': entry.process_status,
@@ -372,6 +377,7 @@ def _build_full_upload_summary(
         for level in LOG_LEVELS
     }
     return {
+        'upload_name': upload.upload_name or '',
         'status': upload.process_status,
         'stats': _upload_stats(upload, successful_entries, failed_entries, log_totals),
         'entries': entries,
@@ -393,10 +399,11 @@ def _build_kibana_upload_summary(
     """
     log_totals = {level: 0 for level in LOG_LEVELS}
     for entry in upload.entries_sublist(0, upload.total_entries_count):
-        logs, _ = _read_entry_logs(upload, entry)
+        logs, _, _ = _read_entry_logs(upload, entry)
         for level, count in _count_logs_by_level(logs).items():
             log_totals[level] += count
     return {
+        'upload_name': upload.upload_name or '',
         'status': upload.process_status,
         'stats': _upload_stats(upload, successful_entries, failed_entries, log_totals),
         'kibana': _build_kibana_pointer(upload.upload_id, workflow_id, kibana_base_url),
