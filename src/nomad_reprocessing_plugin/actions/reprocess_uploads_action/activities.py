@@ -43,12 +43,11 @@ async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
         await asyncio.sleep(5)
         upload = Upload.get(data.upload_id)
         logger.info(
-            'reprocessing progress: upload_id: %s, %s/%s entries processed, '
-            '%s failures.',
-            data.upload_id,
-            upload.processed_entries_count,
-            upload.total_entries_count,
-            upload.failed_entries_count,
+            'reprocessing progress',
+            upload_id=data.upload_id,
+            processed_entries=upload.processed_entries_count,
+            total_entries=upload.total_entries_count,
+            failed_entries=upload.failed_entries_count,
         )
         if upload.process_status in ProcessStatus.STATUSES_COMPLETED:
             return
@@ -144,10 +143,10 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
     summary_upload.process_upload(path_filter=entry_filename)
 
     logger.info(
-        'reprocessing summary written: upload_id: %s, file: %s, entry: %s',
-        summary_upload.upload_id,
-        summary_filename,
-        entry_filename,
+        'reprocessing summary written',
+        upload_id=summary_upload.upload_id,
+        summary_file=summary_filename,
+        summary_entry=entry_filename,
     )
     return {
         'summary_upload_id': summary_upload.upload_id,
@@ -199,7 +198,7 @@ def _read_entry_logs(upload: Upload, entry: Entry) -> tuple[list, list]:
             metadata = entry_archive.get('metadata', {})
             processing_errors = metadata.get('processing_errors', []) or []
     except (ArchiveError, KeyError, FileNotFoundError):
-        logger.warning('could not read archive for entry %s', entry.entry_id)
+        logger.warning('could not read archive', entry_id=entry.entry_id)
         return [], []
     return list(logs), list(processing_errors)
 
