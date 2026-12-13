@@ -146,7 +146,7 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         'reprocessing summary written',
         upload_id=summary_upload.upload_id,
         summary_file=summary_filename,
-        summary_entry=entry_filename,
+        summary_entry_mainfile=entry_filename,
     )
     return {
         'summary_upload_id': summary_upload.upload_id,

@@ -2,6 +2,7 @@ import io
 import json
 
 import pytest
+from structlog.testing import capture_logs
 from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
@@ -170,10 +171,20 @@ async def test_reprocess_upload_activity_polls_until_processed(monkeypatch):
     monkeypatch.setattr(f'{ACTIVITIES_MODULE}.Upload', FakeUploadAPI)
     monkeypatch.setattr(f'{ACTIVITIES_MODULE}.asyncio.sleep', fake_sleep)
 
-    result = await reprocess_upload(ReprocessSingleUploadInput(upload_id='u1'))
+    with capture_logs() as logs:
+        result = await reprocess_upload(ReprocessSingleUploadInput(upload_id='u1'))
 
     assert result is None
     assert sleep_calls == [5, 5]
+    progress = {
+        'event': 'reprocessing progress',
+        'upload_id': 'u1',
+        'processed_entries': 1,
+        'total_entries': 1,
+        'failed_entries': 0,
+        'log_level': 'info',
+    }
+    assert logs == [progress, progress]
 
 
 @pytest.mark.asyncio
@@ -185,12 +196,22 @@ async def test_build_reprocess_summary_full_mode(monkeypatch):
     _patch_summary_upload(monkeypatch, summary_upload)
     _patch_summary_config(monkeypatch, threshold=200)
 
-    result = await build_reprocess_summary(
-        BuildReprocessSummaryInput(
-            user_id='user-1', workflow_id='wf-123', upload_ids=['u1']
+    with capture_logs() as logs:
+        result = await build_reprocess_summary(
+            BuildReprocessSummaryInput(
+                user_id='user-1', workflow_id='wf-123', upload_ids=['u1']
+            )
         )
-    )
 
+    assert logs == [
+        {
+            'event': 'reprocessing summary written',
+            'upload_id': 'reprocessing-upload',
+            'summary_file': 'reprocessing_summary_wf-123.json',
+            'summary_entry_mainfile': 'reprocessing_summary_wf-123.archive.json',
+            'log_level': 'info',
+        }
+    ]
     assert result == {
         'summary_upload_id': 'reprocessing-upload',
         'summary_file': 'reprocessing_summary_wf-123.json',
@@ -375,11 +396,18 @@ async def test_build_reprocess_summary_missing_archive(monkeypatch):
     _patch_summary_upload(monkeypatch, summary_upload)
     _patch_summary_config(monkeypatch, threshold=200)
 
-    await build_reprocess_summary(
-        BuildReprocessSummaryInput(
-            user_id='user-1', workflow_id='wf', upload_ids=['u1']
+    with capture_logs() as logs:
+        await build_reprocess_summary(
+            BuildReprocessSummaryInput(
+                user_id='user-1', workflow_id='wf', upload_ids=['u1']
+            )
         )
-    )
+
+    assert logs[0] == {
+        'event': 'could not read archive',
+        'entry_id': 'u1-e1',
+        'log_level': 'warning',
+    }
 
     payload = json.loads(summary_upload.written_files['reprocessing_summary_wf.json'])
     entry = payload['uploads']['u1']['entries'][0]
