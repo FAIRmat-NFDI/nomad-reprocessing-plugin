@@ -43,13 +43,6 @@ async def reprocess_upload(data: ReprocessSingleUploadInput) -> None:
     while True:
         await asyncio.sleep(5)
         upload = Upload.get(data.upload_id)
-        logger.info(
-            'reprocessing progress',
-            upload_id=data.upload_id,
-            processed_entries=upload.processed_entries_count,
-            total_entries=upload.total_entries_count,
-            failed_entries=upload.failed_entries_count,
-        )
         if upload.process_status in ProcessStatus.STATUSES_COMPLETED:
             unprocessed = upload.total_entries_count - upload.processed_entries_count
             log = (
@@ -160,17 +153,24 @@ async def build_reprocess_summary(data: BuildReprocessSummaryInput) -> dict:
         json.dump(entry_archive, entry_file, indent=2)
     summary_upload.process_upload(path_filter=entry_filename)
 
-    logger.info(
-        'reprocessing summary written',
-        upload_id=summary_upload.upload_id,
+    totals = {
+        key: sum(
+            upload['stats'][key] for upload in detailed_summary['uploads'].values()
+        )
+        for key in ('successful', 'failed', 'unprocessed')
+    }
+    log = logger.error if detailed_summary['problem_uploads'] else logger.info
+    log(
+        'reprocessing finished',
+        uploads=len(detailed_summary['uploads']),
+        total_entries=total_entries,
+        successful_entries=totals['successful'],
+        failed_entries=totals['failed'],
+        unprocessed_entries=totals['unprocessed'],
+        problem_uploads=detailed_summary['problem_uploads'],
+        summary_upload_id=summary_upload.upload_id,
         summary_entry_id=generate_entry_id(summary_upload.upload_id, entry_filename),
     )
-    if detailed_summary['problem_uploads']:
-        logger.error(
-            'reprocessing failed',
-            reason='uploads failed or have unprocessed entries',
-            problem_uploads=detailed_summary['problem_uploads'],
-        )
     return {
         'summary_upload_id': summary_upload.upload_id,
         'summary_file': summary_filename,
