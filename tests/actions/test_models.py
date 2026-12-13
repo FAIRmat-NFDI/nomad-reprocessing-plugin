@@ -1,9 +1,28 @@
+from types import SimpleNamespace
+
 import pytest
 
 from nomad_reprocessing_plugin.actions.reprocess_uploads_action.models import (
     BuildReprocessSummaryInput,
     ReprocessUploadsWorkflowInput,
 )
+
+
+@pytest.fixture(autouse=True)
+def summary_upload_lookup(monkeypatch):
+    """Answer the summaries-upload lookup without Mongo; record who asked."""
+    calls: list[str] = []
+
+    def fake_lookup(user_id: str):
+        calls.append(user_id)
+        return SimpleNamespace(upload_id='summary-upload')
+
+    monkeypatch.setattr(
+        'nomad_reprocessing_plugin.actions.reprocess_uploads_action.activities.'
+        '_get_or_create_summary_upload',
+        fake_lookup,
+    )
+    return calls
 
 
 class TestReprocessUploadsWorkflowInput:
@@ -135,16 +154,25 @@ class TestReprocessUploadsWorkflowInput:
         assert input_data.target_upload_ids == []
 
     @pytest.mark.parametrize(
-        'kwargs, expected_upload_id',
+        'kwargs, expected_upload_id, expected_lookups',
         [
-            pytest.param({}, None, id='omitted-defaults-none'),
+            pytest.param({}, 'summary-upload', ['test-user-id'], id='omitted'),
             pytest.param(
-                {'upload_id': 'context-upload'}, 'context-upload', id='provided'
+                {'upload_id': None}, 'summary-upload', ['test-user-id'], id='null'
+            ),
+            pytest.param(
+                {'upload_id': ''}, 'summary-upload', ['test-user-id'], id='empty'
+            ),
+            pytest.param(
+                {'upload_id': 'context-upload'}, 'context-upload', [], id='provided'
             ),
         ],
     )
-    def test_upload_id_optional_context(self, kwargs, expected_upload_id):
-        """upload_id is optional context: None when omitted, kept when provided."""
+    def test_upload_id_defaults_to_summary_upload(
+        self, summary_upload_lookup, kwargs, expected_upload_id, expected_lookups
+    ):
+        """Without a context upload the run is filed under the user's summaries
+        upload; a given one is kept and no lookup is made."""
         input_data = ReprocessUploadsWorkflowInput(
             user_id='test-user-id',
             target_upload_ids=['upload1'],
@@ -152,6 +180,7 @@ class TestReprocessUploadsWorkflowInput:
         )
 
         assert input_data.upload_id == expected_upload_id
+        assert summary_upload_lookup == expected_lookups
 
     def test_schema_upload_id_optional_and_visible(self):
         """upload_id is optional (not required) and not hidden; targets required."""
