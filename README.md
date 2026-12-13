@@ -87,7 +87,7 @@ plugins:
           - <group id>
 ```
 
-`task_queue` selects the Temporal task queue the action runs on (default `cpu-task-queue`). `summary_entry_threshold` is the largest total number of entries per run for which the summary holds one block per entry (default 200); set it to `null` to always write the per-entry blocks. The summary activity reads the logs of all entries of a run, so very large runs are better served by a threshold and Kibana. `kibana_base_url` adds a ready-to-open Discover link to the summary of runs above the threshold; without it only the query is given. `groups` and `users` are general NOMAD action options that restrict who may run the action, which matters here because the action can reprocess any upload, not only the caller's own.
+`task_queue` selects the Temporal task queue the action runs on (default `cpu-task-queue`). `summary_entry_threshold` is the largest total number of entries per run for which the summary holds one block per entry; by default there is no limit, so the per-entry blocks are always written. The summary activity reads the logs of all entries of a run, so very large runs are better served by a threshold and Kibana. `kibana_base_url` adds a ready-to-open Discover link to the summary of runs above the threshold; without it only the query is given. `groups` and `users` are general NOMAD action options that restrict who may run the action, which matters here because the action can reprocess any upload, not only the caller's own.
 
 ## Inspecting logs in Kibana
 
